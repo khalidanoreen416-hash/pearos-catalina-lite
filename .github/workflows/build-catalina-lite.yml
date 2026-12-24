@@ -79,11 +79,13 @@ jobs:
           sudo losetup -d ${LOOP_DEV}
 
 
-      - name: Compress Final Legacy Image (.xz)
+      - name: Compress Final Image (.xz)
         run: |
           cd ~/chromeos
+          sudo chown -R $USER:$USER ~/chromeos
           xz -T0 -3 legacy_chromeos_r86.img
           ls -lh legacy_chromeos_r86.img.xz
+
 
       - name: Upload Legacy BIOS Image
         uses: actions/upload-artifact@v4
