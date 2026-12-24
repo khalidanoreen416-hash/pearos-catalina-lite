@@ -1,0 +1,140 @@
+name: Build pearOS Catalina Lite ISO (Low-End 2GB RAM)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-lite-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Free Up Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo apt-get clean
+          df -h
+
+      - name: 2. Install ISO Remastering Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools xorriso isolinux syslinux-common wget p7zip-full
+
+      - name: 3. Download Original pearOS Catalina ISO
+        run: |
+          mkdir -p ~/work/iso ~/work/squashfs
+          wget -O ~/work/original.iso "https://archive.org"
+
+      - name: 4. Extract ISO & Unsquash Filesystem
+        run: |
+          7z x ~/work/original.iso -o~/work/iso
+          rm -f ~/work/original.iso
+          sudo unsquashfs -d ~/work/squashfs ~/work/iso/casper/filesystem.squashfs
+
+      - name: 5. Debloat, Fix Old Ubuntu Repos & Optimize for 2GB RAM
+        run: |
+          # Mount system dirs for chroot
+          sudo mount --bind /dev ~/work/squashfs/dev
+          sudo mount --bind /run ~/work/squashfs/run
+          sudo chroot ~/work/squashfs /bin/bash -c "
+            mount -t proc none /proc
+            mount -t sysfs none /sys
+            mount -t devpts none /dev/pts
+            export DEBIAN_FRONTEND=noninteractive
+
+            # 1. Remove heavy bloatware & unused services
+            apt-get purge -y libreoffice* thunderbird* rhythmbox* totem* cheese* \
+              transmission* shotwell* simple-scan* remmina* aisleriot* gnome-mahjongg* \
+              gnome-mines* gnome-sudoku* deja-dup* empathy* pidgin* \
+              cups* bluetooth* bluez* sane-utils* avahi-daemon* || true
+
+            # 2. Remove heavy KDE extras if present
+            apt-get purge -y akregator* kmail* kontact* korganizer* dragonplayer* \
+              juk* k3b* kamoso* kdeconnect* || true
+
+            # 3. Clean unused dependencies & apt cache
+            apt-get autoremove --purge -y
+            apt-get clean
+            rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+            # 4. Fix 2020 Ubuntu EOL repositories to old-releases so apt works later
+            if [ -f /etc/apt/sources.list ]; then
+              sed -i 's|http://ubuntu.com|http://ubuntu.com|g' /etc/apt/sources.list
+              sed -i 's|http://ubuntu.com|http://ubuntu.com|g' /etc/apt/sources.list
+            fi
+
+            # 5. Disable heavy services at boot
+            systemctl disable bluetooth.service cups.service cups-browsed.service avahi-daemon.service 2>/dev/null || true
+
+            # 6. Enable ZRAM & Low-RAM Swappiness (Essential for 2GB RAM)
+            echo 'vm.swappiness=10' >> /etc/sysctl.conf
+            echo 'vm.vfs_cache_pressure=50' >> /etc/sysctl.conf
+            cat << 'EOF' > /etc/systemd/system/zram-lite.service
+          [Unit]
+          Description=Enable ZRAM Compressed RAM for 2GB Devices
+          After=multi-user.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/bash -c 'modprobe zram && echo lz4 > /sys/block/zram0/comp_algorithm && echo 1500M > /sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 100 /dev/zram0'
+          ExecStop=/bin/bash -c 'swapoff /dev/zram0 && rmmod zram'
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+            systemctl enable zram-lite.service
+
+            # 7. Disable heavy KDE compositor blur/animations for speed
+            mkdir -p /etc/skel/.config
+            cat << 'EOF' > /etc/skel/.config/kwinrc
+          [Compositing]
+          AnimationSpeed=0
+          Backend=OpenGL
+          Enabled=true
+          GLCore=false
+          HiddenPreviews=5
+          OpenGLIsUnsafe=false
+          WindowsBlockCompositing=true
+
+          [Plugins]
+          blurEnabled=false
+          contrastEnabled=false
+          slideEnabled=false
+          wobblywindowsEnabled=false
+          EOF
+
+            umount /proc /sys /dev/pts
+          "
+          sudo umount ~/work/squashfs/dev ~/work/squashfs/run
+
+      - name: 6. Rebuild Compressed SquashFS & Update Manifest
+        run: |
+          sudo rm -f ~/work/iso/casper/filesystem.squashfs
+          sudo mksquashfs ~/work/squashfs ~/work/iso/casper/filesystem.squashfs -comp xz -b 1M -Xdict-size 100%
+          sudo rm -rf ~/work/squashfs
+          printf $(du -sx --block-size=1 ~/work/iso/casper | cut -f1) > ~/work/iso/casper/filesystem.size
+
+      - name: 7. Build Hybrid Bootable ISO (Legacy BIOS + UEFI)
+        run: |
+          cd ~/work/iso
+          sudo xorriso -as mkisofs \
+            -r -V "pearOS Catalina Lite" \
+            -o ~/pearOS_Catalina_Lite_amd64.iso \
+            -J -l -b isolinux/isolinux.bin \
+            -c isolinux/boot.cat \
+            -no-emul-boot -boot-load-size 4 -boot-info-table \
+            -eltorito-alt-boot \
+            -e boot/grub/efi.img \
+            -no-emul-boot -isohybrid-gpt-basdat \
+            -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
+            .
+          ls -lh ~/pearOS_Catalina_Lite_amd64.iso
+
+      - name: 8. Upload Lite ISO to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-catalina-lite
+          name: pearOS Catalina Lite (2GB RAM Edition)
+          files: ~/pearOS_Catalina_Lite_amd64.iso
