@@ -26,11 +26,20 @@ jobs:
           mv chromeos_*.bin chromeos.bin
           rm -f brunch.tar.gz recovery.bin.zip
 
-      - name: Build 8GB ChromeOS Image
+      - name: Free Maximum Disk Space on GitHub Runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift /usr/local/.ghcup
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h
+
+      - name: Build 14GB ChromeOS Image (Compresses to ~2GB)
         run: |
           cd ~/chromeos
-          sudo bash chromeos-install.sh -src chromeos.bin -dst legacy_chromeos_r86.img -s 8
+          # Brunch minimum allowed size is 14GB (Sparse file uses only ~4GB actual disk space during build)
+          sudo bash chromeos-install.sh -src chromeos.bin -dst legacy_chromeos_r86.img -s 14
           rm -f chromeos.bin
+          df -h
 
       - name: Install Legacy BIOS Bootloader (GRUB i386-pc) & Debloat
         run: |
