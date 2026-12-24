@@ -1,149 +1,81 @@
-name: Build pearOS Catalina Lite ISO (Low-End 2GB RAM)
+name: Build Lite ChromeOS R86 (SSE4.1 / 2GB RAM)
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  build-lite-iso:
+  build-chromeos:
     runs-on: ubuntu-latest
     steps:
-      - name: 1. Free Up Runner Disk Space
+      - name: Free Disk Space on GitHub Runner
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
           df -h
 
-      - name: 2. Install ISO Remastering & Fast Download Tools
+      - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools xorriso isolinux syslinux-common aria2 p7zip-full
+          sudo apt-get install -y pv cgpt tar unzip wget p7zip-full
 
-      - name: 3. Fast Download Original pearOS Catalina ISO (16x Connections)
+      - name: Download Brunch R86 & ChromeOS R86 Recovery (Gandof - SSE4.1)
         run: |
-          mkdir -p "$HOME/work/iso" "$HOME/work/squashfs"
-          aria2c -x 16 -s 16 -k 1M --user-agent="Mozilla/5.0" \
-            -d "$HOME/work" -o original.iso \
-            "https://archive.org/download/pearOS_Catalina_amd64/pearOS_Catalina_amd64.iso"
-          ls -lh "$HOME/work/original.iso"
-          FILE_SIZE=$(stat -c%s "$HOME/work/original.iso")
-          if [ "$FILE_SIZE" -lt 1000000000 ]; then
-            echo "Error: Downloaded file is too small ($FILE_SIZE bytes)."
-            exit 1
+          mkdir -p ~/chromeos && cd ~/chromeos
+          # Brunch r86 stable (Last release supporting SSE4.1 CPUs)
+          wget -O brunch.tar.gz "https://github.com/sebanc/brunch/releases/download/r86-k4.19-stable-20201014/brunch_r86_k4.19_stable_20201014.tar.gz"
+          # Official Google ChromeOS R86 Recovery for Gandof (Intel Broadwell/Legacy compatible)
+          wget -O recovery.bin.zip "https://dl.google.com/dl/edgedl/chromeos/recovery/chromeos_13421.99.0_veyron-mickey_recovery_stable-channel_mickey-mp-v2.bin.zip"
+          
+          tar zxvf brunch.tar.gz
+          unzip recovery.bin.zip
+          mv chromeos_*.bin chromeos.bin
+          rm -f brunch.tar.gz recovery.bin.zip
+
+      - name: Build Compact 8GB ChromeOS Image
+        run: |
+          cd ~/chromeos
+          # 8GB image size fits 2GB RAM systems & prevents GitHub disk full error
+          sudo bash chromeos-install.sh -src chromeos.bin -dst lite_chromeos_r86.img -s 8
+          rm -f chromeos.bin
+
+      - name: Debloat System & Fix ACPI/BIOS Boot Errors
+        run: |
+          cd ~/chromeos
+          LOOP_DEV=$(sudo losetup --find --show --partscan lite_chromeos_r86.img)
+          
+          mkdir -p /mnt/roota /mnt/efi
+          
+          # 1. Mount ROOT-A (Partition 3) to remove Camera & Bloatware
+          sudo mount -o rw ${LOOP_DEV}p3 /mnt/roota || true
+          if [ -d /mnt/roota/opt/google/chrome ]; then
+            echo "Removing Camera, Crostini & Bloat..."
+            sudo rm -rf /mnt/roota/opt/google/chrome/resources/chromeos/camera*
+            sudo rm -rf /mnt/roota/opt/google/containers/termina*
+            sudo rm -rf /mnt/roota/usr/share/sounds/*
+            sudo rm -rf /mnt/roota/usr/share/backgrounds/*
+            # Disable heavy background services
+            sudo rm -f /mnt/roota/etc/init/bluetoothd.conf
+            sudo rm -f /mnt/roota/etc/init/cupsd.conf
           fi
+          sudo umount /mnt/roota || true
 
-      - name: 4. Extract ISO & Unsquash Filesystem
+          # 2. Mount EFI Partition (Partition 12) to fix ACPI & Legacy BIOS Boot
+          sudo mount -o rw ${LOOP_DEV}p12 /mnt/efi
+          if [ -f /mnt/efi/efi/boot/grub.cfg ]; then
+            sudo sed -i 's/brunch_bootsplash=default/brunch_bootsplash=default acpi=force acpi_osi=Linux no_tpm options=enable_updates/g' /mnt/efi/efi/boot/grub.cfg
+          fi
+          sudo umount /mnt/efi
+          
+          sudo losetup -d ${LOOP_DEV}
+
+      - name: Compress Final Image (.xz)
         run: |
-          7z x "$HOME/work/original.iso" -o"$HOME/work/iso"
-          rm -f "$HOME/work/original.iso"
-          ls -la "$HOME/work/iso/casper"
-          sudo unsquashfs -d "$HOME/work/squashfs" "$HOME/work/iso/casper/filesystem.squashfs"
+          cd ~/chromeos
+          xz -T0 -3 lite_chromeos_r86.img
+          ls -lh lite_chromeos_r86.img.xz
 
-      - name: 5. Debloat, Fix Old Ubuntu Repos & Optimize for 2GB RAM
-        run: |
-          sudo mount --bind /dev "$HOME/work/squashfs/dev"
-          sudo mount --bind /run "$HOME/work/squashfs/run"
-          sudo chroot "$HOME/work/squashfs" /bin/bash -c "
-            mount -t proc none /proc
-            mount -t sysfs none /sys
-            mount -t devpts none /dev/pts
-            export DEBIAN_FRONTEND=noninteractive
-
-            # 1. Remove heavy bloatware & unused services
-            apt-get purge -y libreoffice* thunderbird* rhythmbox* totem* cheese* \
-              transmission* shotwell* simple-scan* remmina* aisleriot* gnome-mahjongg* \
-              gnome-mines* gnome-sudoku* deja-dup* empathy* pidgin* \
-              cups* bluetooth* bluez* sane-utils* avahi-daemon* || true
-
-            # 2. Remove heavy KDE extras if present
-            apt-get purge -y akregator* kmail* kontact* korganizer* dragonplayer* \
-              juk* k3b* kamoso* kdeconnect* || true
-
-            # 3. Clean unused dependencies & apt cache
-            apt-get autoremove --purge -y
-            apt-get clean
-            rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-            # 4. Fix 2020 Ubuntu EOL repositories to old-releases so apt works later
-            if [ -f /etc/apt/sources.list ]; then
-              sed -i 's|http://ubuntu.com|http://ubuntu.com|g' /etc/apt/sources.list
-              sed -i 's|http://ubuntu.com|http://ubuntu.com|g' /etc/apt/sources.list
-            fi
-
-            # 5. Disable heavy services at boot
-            systemctl disable bluetooth.service cups.service cups-browsed.service avahi-daemon.service 2>/dev/null || true
-
-            # 6. Enable ZRAM & Low-RAM Swappiness (Essential for 2GB RAM)
-            echo 'vm.swappiness=10' >> /etc/sysctl.conf
-            echo 'vm.vfs_cache_pressure=50' >> /etc/sysctl.conf
-            cat << 'EOF' > /etc/systemd/system/zram-lite.service
-          [Unit]
-          Description=Enable ZRAM Compressed RAM for 2GB Devices
-          After=multi-user.target
-
-          [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStart=/bin/bash -c 'modprobe zram && echo lz4 > /sys/block/zram0/comp_algorithm && echo 1500M > /sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 100 /dev/zram0'
-          ExecStop=/bin/bash -c 'swapoff /dev/zram0 && rmmod zram'
-
-          [Install]
-          WantedBy=multi-user.target
-          EOF
-            systemctl enable zram-lite.service
-
-            # 7. Disable heavy KDE compositor blur/animations for speed
-            mkdir -p /etc/skel/.config
-            cat << 'EOF' > /etc/skel/.config/kwinrc
-          [Compositing]
-          AnimationSpeed=0
-          Backend=OpenGL
-          Enabled=true
-          GLCore=false
-          HiddenPreviews=5
-          OpenGLIsUnsafe=false
-          WindowsBlockCompositing=true
-
-          [Plugins]
-          blurEnabled=false
-          contrastEnabled=false
-          slideEnabled=false
-          wobblywindowsEnabled=false
-          EOF
-
-            umount /proc /sys /dev/pts
-          "
-          sudo umount "$HOME/work/squashfs/dev" "$HOME/work/squashfs/run"
-
-      - name: 6. Rebuild Compressed SquashFS & Update Manifest
-        run: |
-          sudo rm -f "$HOME/work/iso/casper/filesystem.squashfs"
-          sudo mksquashfs "$HOME/work/squashfs" "$HOME/work/iso/casper/filesystem.squashfs" -comp zstd -Xcompression-level 19
-          sudo rm -rf "$HOME/work/squashfs"
-          printf $(du -sx --block-size=1 "$HOME/work/iso/casper" | cut -f1) > "$HOME/work/iso/casper/filesystem.size"
-
-      - name: 7. Build Hybrid Bootable ISO (Legacy BIOS + UEFI)
-        run: |
-          cd "$HOME/work/iso"
-          sudo xorriso -as mkisofs \
-            -r -V "pearOS Catalina Lite" \
-            -o "$HOME/pearOS_Catalina_Lite_amd64.iso" \
-            -J -l -b isolinux/isolinux.bin \
-            -c isolinux/boot.cat \
-            -no-emul-boot -boot-load-size 4 -boot-info-table \
-            -eltorito-alt-boot \
-            -e boot/grub/efi.img \
-            -no-emul-boot -isohybrid-gpt-basdat \
-            -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
-            .
-          ls -lh "$HOME/pearOS_Catalina_Lite_amd64.iso"
-
-      - name: 8. Upload Lite ISO to GitHub Releases
-        uses: softprops/action-gh-release@v2
+      - name: Upload Ready-to-Boot Image
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v1.0-catalina-lite
-          name: pearOS Catalina Lite (2GB RAM Edition)
-          files: /home/runner/pearOS_Catalina_Lite_amd64.iso
-
+          name: Lite-ChromeOS-R86-2GB-SSE41
+          path: ~/chromeos/lite_chromeos_r86.img.xz
