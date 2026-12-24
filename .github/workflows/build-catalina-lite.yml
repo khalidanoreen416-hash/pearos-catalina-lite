@@ -24,7 +24,7 @@ jobs:
       - name: 3. Download Original pearOS Catalina ISO
         run: |
           mkdir -p ~/work/iso ~/work/squashfs
-          wget -O ~/work/original.iso "https://archive.org"
+          wget -O ~/work/original.iso "https://archive.org/download/pearOS_Catalina_amd64/pearOS_Catalina_amd64.iso"
 
       - name: 4. Extract ISO & Unsquash Filesystem
         run: |
