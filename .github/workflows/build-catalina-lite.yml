@@ -7,11 +7,7 @@ jobs:
   build-legacy-chromeos:
     runs-on: ubuntu-latest
     steps:
-      - name: Free Disk Space on GitHub Runner
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
-
+      
       - name: Install Dependencies & Legacy GRUB Tools
         run: |
           sudo apt-get update
@@ -23,7 +19,7 @@ jobs:
           # Brunch R86 stable (Supports SSE4.1 & Kernel 4.19 for older Intel hardware)
           wget -O brunch.tar.gz "https://github.com/sebanc/brunch/releases/download/r86-k4.19-stable-20201014/brunch_r86_k4.19_stable_20201014.tar.gz "
           # Official Google ChromeOS R86 Recovery (Rammus - works on Core 2 Duo SSE4.1)
-          wget -O recovery.bin.zip "https://dl.google.com/dl/edgedl/chromeos/recovery/chromeos_13421.99.0_veyron-mickey_recovery_stable-channel_mickey-mp-v2.bin.zip"
+          wget -O recovery.bin.zip "https://dl.google.com/dl/edgedl/chromeos/recovery/chromeos_13421.99.0_gandof_recovery_stable-channel_mp-v2.bin.zip"
           
           tar zxvf brunch.tar.gz
           unzip recovery.bin.zip
