@@ -46,7 +46,7 @@ jobs:
           cd ~/chromeos
           LOOP_DEV=$(sudo losetup --find --show --partscan legacy_chromeos_r86.img)
           
-          mkdir -p /mnt/roota /mnt/efi
+          sudo mkdir -p /mnt/roota /mnt/efi
           
           # 1. Debloat ROOT-A (Partition 3): Remove Camera, Crostini & extra services
           sudo mount -o rw ${LOOP_DEV}p3 /mnt/roota || true
@@ -77,6 +77,7 @@ jobs:
           
           sudo umount /mnt/efi
           sudo losetup -d ${LOOP_DEV}
+
 
       - name: Compress Final Legacy Image (.xz)
         run: |
